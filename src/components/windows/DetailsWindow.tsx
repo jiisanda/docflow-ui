@@ -4,6 +4,7 @@ import { getDocumentDetail, updateMetadata, type DocMeta, type MetadataPatch } f
 import { errorMessage, formatDate, formatSize, splitName } from '../../lib/format'
 import WindowChrome from './WindowChrome'
 import ChipInput from '../ui/ChipInput'
+import { invalidateSearchSoon } from '../../lib/search'
 
 interface Props {
   doc: DocMeta
@@ -69,6 +70,7 @@ function EditForm({ meta, saved, onSaved }: { meta: DocMeta; saved: boolean; onS
       onSaved()
       qc.invalidateQueries({ queryKey: ['detail', meta.id] })
       qc.invalidateQueries({ queryKey: ['documents'] })
+      invalidateSearchSoon(qc)
     },
   })
 

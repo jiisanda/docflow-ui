@@ -1,8 +1,9 @@
 import { Fragment, useState, useCallback, useRef, useEffect, type DragEvent } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Upload, SearchX, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 import {
   listDocuments, deleteDocument, archiveDocument, downloadDocument, uploadFiles, getNotifications, openSharedLink,
+  searchDocuments,
   type DocMeta,
 } from '../../api/documents'
 import { errorMessage, plural } from '../../lib/format'
@@ -11,6 +12,9 @@ import Dock from './Dock'
 import FileIcon from './FileIcon'
 import ContextMenu from './ContextMenu'
 import FilterBar from './FilterBar'
+import SearchResults from './SearchResults'
+import { useDebounced } from '../../lib/hooks'
+import { invalidateSearchSoon } from '../../lib/search'
 import { applyFilters, emptyFilters, isFiltering, type Filters } from './filters'
 import EmptyState from '../ui/EmptyState'
 import TrashWindow from '../windows/TrashWindow'
@@ -57,7 +61,7 @@ export default function Desktop({ username, onLogout, shareId, onShareHandled }:
   }, [])
 
   const { data, isLoading, isError } = useQuery({ queryKey: ['documents'], queryFn: () => listDocuments() })
-  const refreshDocs = () => qc.invalidateQueries({ queryKey: ['documents'] })
+  const refreshDocs = () => { qc.invalidateQueries({ queryKey: ['documents'] }); invalidateSearchSoon(qc) }
 
   // Poll so the bell picks up files other people share with this user.
   const { data: notifs } = useQuery({ queryKey: ['notifications'], queryFn: getNotifications, refetchInterval: 30_000 })
@@ -91,6 +95,21 @@ export default function Desktop({ username, onLogout, shareId, onShareHandled }:
   }, [shareId, onShareHandled, showToast])
 
   const allDocs: DocMeta[] = data?.response ?? []
+
+  // Typing a query switches to full-text search on the server (names, tags and the text
+  // inside files). If search is off or down, fall back to matching names in the browser.
+  const query = useDebounced(filters.query.trim(), 250)
+  const textSearch = showSearch && query !== ''
+  const search = useQuery({
+    queryKey: ['search', query, filters.ext, filters.status, filters.tags],
+    queryFn: ({ signal }) =>
+      searchDocuments({ q: query, ext: filters.ext, visibility: filters.status, tags: filters.tags }, signal),
+    enabled: textSearch,
+    placeholderData: keepPreviousData,
+    retry: false,
+  })
+  const searchDown = textSearch && search.isError
+  const showResults = textSearch && !searchDown && (search.data !== undefined || search.isFetching)
   const docs = applyFilters(allDocs, filters)
 
   const uploadMut = useMutation({
@@ -171,7 +190,25 @@ export default function Desktop({ username, onLogout, shareId, onShareHandled }:
         onDrop={onDrop}
       >
         <div className="h-full overflow-auto">
-          {isLoading ? (
+          {searchDown && (
+            <p role="status" className="mx-6 mt-4 mr-28 rounded-lg bg-sunken px-3 py-2 text-xs text-ink-muted">
+              Full-text search isn't available right now, so only file names and tags are matched.
+            </p>
+          )}
+          {showResults ? (
+            <SearchResults
+              query={query}
+              results={search.data?.results ?? []}
+              total={search.data?.total ?? 0}
+              loading={search.isFetching}
+              onOpen={(doc) => openWindow('preview', doc)}
+              onContextMenu={(e, doc) => {
+                e.preventDefault()
+                e.stopPropagation()
+                setContext({ x: e.clientX, y: e.clientY, doc })
+              }}
+            />
+          ) : isLoading ? (
             <div className="grid grid-cols-[repeat(auto-fill,6rem)] gap-1 p-6 pr-28">
               {Array.from({ length: 8 }).map((_, i) => <div key={i} className="m-2 size-14 animate-pulse rounded-xl bg-bark/8" />)}
             </div>
@@ -246,7 +283,9 @@ export default function Desktop({ username, onLogout, shareId, onShareHandled }:
       </main>
 
       <footer className="chrome flex h-7 shrink-0 items-center border-t border-line bg-sunken px-4 text-[11.5px] text-ink-muted">
-        {isFiltering(filters) ? `${docs.length} of ${plural(allDocs.length, 'document')}` : plural(allDocs.length, 'document')}
+        {showResults && search.data
+          ? `${plural(search.data.total, 'result')} in ${plural(allDocs.length, 'document')}`
+          : isFiltering(filters) ? `${docs.length} of ${plural(allDocs.length, 'document')}` : plural(allDocs.length, 'document')}
       </footer>
     </div>
   )

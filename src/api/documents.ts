@@ -143,3 +143,29 @@ export const markAllNotificationsRead = async (anyId: string) => {
 export const clearNotifications = async () => {
   await api.delete('/notifications')
 }
+
+export interface SearchResult {
+  document: DocMeta
+  score: number | null
+  /** Matching text; highlights are wrapped in U+E000 … U+E001. */
+  snippet: string | null
+  name_highlight: string | null
+}
+
+export interface SearchParams {
+  q: string
+  ext?: string
+  visibility?: string
+  tags?: string[]
+  limit?: number
+}
+
+/** Full-text search over the user's documents. Rejects with a 503 when search is off or down. */
+export const searchDocuments = async ({ q, ext, visibility, tags, limit = 50 }: SearchParams, signal?: AbortSignal) => {
+  const res = await api.get('/search', {
+    params: { q, ext: ext || undefined, visibility: visibility || undefined, tags: tags?.length ? tags.join(',') : undefined, limit },
+    signal,
+  })
+  return res.data as { total: number; results: SearchResult[] }
+}
+
