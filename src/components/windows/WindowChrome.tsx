@@ -1,6 +1,6 @@
+import { useState, type ReactNode } from 'react'
 import { Rnd } from 'react-rnd'
-import { X, Minus, Square } from 'lucide-react'
-import { useState } from 'react'
+import { Minus, X } from 'lucide-react'
 
 interface Props {
   title: string
@@ -9,60 +9,56 @@ interface Props {
   defaultX?: number
   defaultY?: number
   onClose: () => void
-  children: React.ReactNode
+  children: ReactNode
   zIndex?: number
   onFocus?: () => void
 }
 
+const TITLE_H = 36
+
 export default function WindowChrome({
   title, defaultWidth = 640, defaultHeight = 480,
   defaultX = 120, defaultY = 80,
-  onClose, children, zIndex = 10, onFocus
+  onClose, children, zIndex = 10, onFocus,
 }: Props) {
   const [minimized, setMinimized] = useState(false)
+  // Controlled, so minimizing can collapse to the title bar and restoring brings back the user's size.
+  const [box, setBox] = useState({
+    x: Math.max(8, defaultX), y: Math.max(8, defaultY), width: defaultWidth, height: defaultHeight,
+  })
+  const toggle = () => setMinimized((v) => !v)
 
   return (
     <Rnd
-      default={{ x: defaultX, y: defaultY, width: defaultWidth, height: minimized ? 36 : defaultHeight }}
+      position={{ x: box.x, y: box.y }}
+      size={{ width: box.width, height: minimized ? TITLE_H : box.height }}
+      onDragStop={(_e, d) => setBox((b) => ({ ...b, x: d.x, y: d.y }))}
+      onResizeStop={(_e, _dir, ref, _delta, pos) =>
+        setBox({ x: pos.x, y: pos.y, width: ref.offsetWidth, height: ref.offsetHeight })}
       minWidth={320}
-      minHeight={minimized ? 36 : 200}
-      bounds="window"
+      minHeight={minimized ? TITLE_H : 200}
+      enableResizing={!minimized}
+      bounds="parent"
       style={{ zIndex }}
       onMouseDown={onFocus}
       dragHandleClassName="window-drag-handle"
     >
-      <div className="flex flex-col h-full rounded-xl overflow-hidden window-shadow"
-        style={{ border: '1px solid rgba(92,61,17,0.18)', background: 'rgba(255,250,242,0.97)' }}>
-
-        {/* Title bar */}
-        <div className="window-drag-handle flex items-center justify-between px-3 h-9 shrink-0 cursor-move"
-          style={{ background: '#5c3d11', borderBottom: '1px solid rgba(92,61,17,0.3)' }}>
-          <span className="text-sm font-medium truncate" style={{ color: '#f5e6c8' }}>{title}</span>
-          <div className="flex items-center gap-1">
-            <button onClick={() => setMinimized((v) => !v)}
-              className="w-5 h-5 rounded-full flex items-center justify-center transition-opacity hover:opacity-80"
-              style={{ background: '#f59e0b' }}>
-              <Minus size={10} color="#7a4500" />
+      <div role="dialog" aria-label={title} className="panel flex h-full flex-col overflow-hidden">
+        <div className="window-drag-handle chrome flex shrink-0 items-center justify-between gap-2 border-b border-line bg-sunken pl-3.5 pr-1.5"
+          style={{ height: TITLE_H }}
+          onDoubleClick={toggle}>
+          <span className="truncate text-[13px] font-medium text-ink">{title}</span>
+          <div className="flex items-center">
+            <button className="btn btn-ghost" onClick={toggle}
+              aria-label={minimized ? 'Restore' : 'Minimize'} title={minimized ? 'Restore' : 'Minimize'}>
+              <Minus size={14} />
             </button>
-            <button
-              className="w-5 h-5 rounded-full flex items-center justify-center transition-opacity hover:opacity-80 cursor-not-allowed"
-              style={{ background: '#22c55e' }}>
-              <Square size={9} color="#14532d" />
-            </button>
-            <button onClick={onClose}
-              className="w-5 h-5 rounded-full flex items-center justify-center transition-opacity hover:opacity-80"
-              style={{ background: '#ef4444' }}>
-              <X size={10} color="#7f1d1d" />
+            <button className="btn btn-ghost" onClick={onClose} aria-label="Close" title="Close">
+              <X size={14} />
             </button>
           </div>
         </div>
-
-        {/* Content */}
-        {!minimized && (
-          <div className="flex-1 overflow-auto">
-            {children}
-          </div>
-        )}
+        {!minimized && <div className="min-h-0 flex-1 overflow-auto">{children}</div>}
       </div>
     </Rnd>
   )

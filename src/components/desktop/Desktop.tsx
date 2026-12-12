@@ -1,146 +1,173 @@
-import { useState, useCallback, useRef } from 'react'
+import { Fragment, useState, useCallback, useRef, useEffect, type DragEvent } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { listDocuments, deleteDocument, archiveDocument, downloadDocument } from '../../api/documents'
+import { Upload, SearchX, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
+import {
+  listDocuments, deleteDocument, archiveDocument, downloadDocument, uploadFiles, getNotifications, type DocMeta,
+} from '../../api/documents'
+import { errorMessage, plural } from '../../lib/format'
 import Topbar from './Topbar'
 import Dock from './Dock'
 import FileIcon from './FileIcon'
 import ContextMenu from './ContextMenu'
+import FilterBar from './FilterBar'
+import { applyFilters, emptyFilters, isFiltering, type Filters } from './filters'
+import EmptyState from '../ui/EmptyState'
 import TrashWindow from '../windows/TrashWindow'
 import ArchiveWindow from '../windows/ArchiveWindow'
 import PreviewWindow from '../windows/PreviewWindow'
 import ShareWindow from '../windows/ShareWindow'
-import { Upload, FolderOpen } from 'lucide-react'
+import SendWindow from '../windows/SendWindow'
+import DetailsWindow from '../windows/DetailsWindow'
+import NotificationsWindow from '../windows/NotificationsWindow'
+import ChangePasswordWindow from '../windows/ChangePasswordWindow'
 
 interface Props { username: string; onLogout: () => void }
 
-type WinType = 'trash' | 'archive' | 'notif' | 'preview' | 'share'
-interface OpenWindow { id: string; type: WinType; doc?: any }
+type WinType = 'trash' | 'archive' | 'notif' | 'password' | 'preview' | 'share' | 'send' | 'details'
+// Windows tied to one document: one per (type, document); the rest are singletons.
+const PER_DOC: WinType[] = ['preview', 'share', 'send', 'details']
+interface OpenWindow { id: string; type: WinType; doc?: DocMeta }
 
-type ContextState = { x: number; y: number; doc: any } | null
+type Toast = { kind: 'busy' | 'ok' | 'error'; text: string } | null
 
 export default function Desktop({ username, onLogout }: Props) {
   const qc = useQueryClient()
-  const [context, setContext] = useState<ContextState>(null)
+  const [context, setContext] = useState<{ x: number; y: number; doc: DocMeta } | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [windows, setWindows] = useState<OpenWindow[]>([])
-  const [topZ, setTopZ] = useState(10)
   const [winZ, setWinZ] = useState<Record<string, number>>({})
+  const topZ = useRef(10)
+  const nextWinId = useRef(0)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = useState(false)
+  const [toast, setToast] = useState<Toast>(null)
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['documents'],
-    queryFn: () => listDocuments(),
-  })
-
-  const deleteMut = useMutation({
-    mutationFn: (name: string) => deleteDocument(name),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['documents'] }),
-  })
-
-  const archiveMut = useMutation({
-    mutationFn: (name: string) => archiveDocument(name),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['documents'] }),
-  })
-
-  const docs: any[] = data?.response ?? []
-
-  const openWindow = (type: WinType, doc?: any) => {
-    // for singleton windows (trash/archive/notif) bring to front if already open
-    if (type !== 'preview') {
-      const existing = windows.find((w) => w.type === type)
-      if (existing) { focusWindow(existing.id); return }
-    } else {
-      // for preview, deduplicate by doc id
-      const existing = windows.find((w) => w.type === 'preview' && w.doc?.id === doc?.id)
-      if (existing) { focusWindow(existing.id); return }
-    }
-    const newZ = topZ + 1
-    setTopZ(newZ)
-    const id = `${type}-${Date.now()}`
-    setWindows((w) => [...w, { id, type, doc }])
-    setWinZ((z) => ({ ...z, [id]: newZ }))
-  }
-
-  const closeWindow = (id: string) => {
-    setWindows((w) => w.filter((x) => x.id !== id))
-  }
-
-  const focusWindow = useCallback((id: string) => {
-    setTopZ((z) => {
-      const newZ = z + 1
-      setWinZ((wz) => ({ ...wz, [id]: newZ }))
-      return newZ
-    })
+  const showToast = useCallback((t: Toast) => {
+    clearTimeout(toastTimer.current)
+    setToast(t)
+    if (t && t.kind !== 'busy') toastTimer.current = setTimeout(() => setToast(null), t.kind === 'error' ? 6000 : 3000)
   }, [])
 
-  const handleDrop = async (e: React.DragEvent) => {
+  const { data, isLoading, isError } = useQuery({ queryKey: ['documents'], queryFn: () => listDocuments() })
+  const refreshDocs = () => qc.invalidateQueries({ queryKey: ['documents'] })
+
+  // Poll so the bell picks up files other people share with this user.
+  const { data: notifs } = useQuery({ queryKey: ['notifications'], queryFn: getNotifications, refetchInterval: 30_000 })
+  const unreadCount = (notifs ?? []).filter((n) => n.status === 'unread').length
+
+  const [showSearch, setShowSearch] = useState(false)
+  const [filters, setFilters] = useState<Filters>(emptyFilters)
+  const closeSearch = () => { setShowSearch(false); setFilters(emptyFilters) }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setShowSearch(true) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const allDocs: DocMeta[] = data?.response ?? []
+  const docs = applyFilters(allDocs, filters)
+
+  const uploadMut = useMutation({
+    mutationFn: (files: File[]) => uploadFiles(files),
+    onMutate: (files) => showToast({ kind: 'busy', text: `Uploading ${plural(files.length, 'file')}…` }),
+    onSuccess: (_d, files) => { showToast({ kind: 'ok', text: `Uploaded ${plural(files.length, 'file')}.` }); refreshDocs() },
+    onError: (err) => showToast({ kind: 'error', text: `Upload failed. ${errorMessage(err, '')}`.trim() }),
+  })
+  const archiveMut = useMutation({
+    mutationFn: (doc: DocMeta) => archiveDocument(doc.name),
+    onSuccess: (_d, doc) => { showToast({ kind: 'ok', text: `Archived ${doc.name}.` }); refreshDocs(); qc.invalidateQueries({ queryKey: ['archive'] }) },
+    onError: (err) => showToast({ kind: 'error', text: errorMessage(err, 'Could not archive the file.') }),
+  })
+  const deleteMut = useMutation({
+    mutationFn: (doc: DocMeta) => deleteDocument(doc.name),
+    onSuccess: (_d, doc) => { showToast({ kind: 'ok', text: `Moved ${doc.name} to Trash.` }); refreshDocs(); qc.invalidateQueries({ queryKey: ['trash'] }) },
+    onError: (err) => showToast({ kind: 'error', text: errorMessage(err, 'Could not move the file to Trash.') }),
+  })
+
+  const focusWindow = useCallback((id: string) => {
+    topZ.current += 1
+    const z = topZ.current
+    setWinZ((wz) => ({ ...wz, [id]: z }))
+  }, [])
+
+  const openWindow = (type: WinType, doc?: DocMeta) => {
+    const existing = PER_DOC.includes(type)
+      ? windows.find((w) => w.type === type && w.doc?.id === doc?.id)
+      : windows.find((w) => w.type === type)
+    if (existing) return focusWindow(existing.id)
+    const id = `${type}-${nextWinId.current++}`
+    setWindows((w) => [...w, { id, type, doc }])
+    focusWindow(id)
+  }
+  const closeWindow = (id: string) => setWindows((w) => w.filter((x) => x.id !== id))
+
+  const startUpload = (files: File[]) => { if (files.length) uploadMut.mutate(files) }
+
+  const onDrop = (e: DragEvent) => {
     e.preventDefault()
-    const files = Array.from(e.dataTransfer.files)
-    if (!files.length) return
-    const form = new FormData()
-    files.forEach((f) => form.append('files', f))
-    await fetch('/v2/upload', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${localStorage.getItem('access_token')}` },
-      body: form,
-    })
-    qc.invalidateQueries({ queryKey: ['documents'] })
+    setDragging(false)
+    startUpload(Array.from(e.dataTransfer.files))
   }
 
-  const handleFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? [])
-    if (!files.length) return
-    const form = new FormData()
-    files.forEach((f) => form.append('files', f))
-    await fetch('/v2/upload', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${localStorage.getItem('access_token')}` },
-      body: form,
-    })
-    qc.invalidateQueries({ queryKey: ['documents'] })
+  const win = (w: OpenWindow) => {
+    const common = { onClose: () => closeWindow(w.id), zIndex: winZ[w.id], onFocus: () => focusWindow(w.id) }
+    switch (w.type) {
+      case 'trash': return <TrashWindow {...common} />
+      case 'archive': return <ArchiveWindow {...common} onPreview={(doc) => openWindow('preview', doc)} />
+      case 'notif': return <NotificationsWindow {...common} />
+      case 'password': return <ChangePasswordWindow {...common} />
+      case 'preview': return w.doc && <PreviewWindow {...common} doc={w.doc} />
+      case 'share': return w.doc && <ShareWindow {...common} doc={w.doc} />
+      case 'send': return w.doc && <SendWindow {...common} doc={w.doc} />
+      case 'details': return w.doc && <DetailsWindow {...common} doc={w.doc} />
+    }
   }
 
   return (
-    <div className="flex flex-col w-screen h-screen"
-      onDrop={handleDrop}
-      onDragOver={(e) => e.preventDefault()}
-      onClick={() => { setContext(null); setSelected(null) }}>
-
+    <div className="flex h-screen w-screen flex-col">
       <Topbar
         username={username}
-        onLogout={onLogout}
-        onSearch={() => {}}
-        notifCount={0}
+        searchOpen={showSearch}
+        onSearch={() => (showSearch ? closeSearch() : setShowSearch(true))}
+        notifCount={unreadCount}
         onNotif={() => openWindow('notif')}
-        currentPath={[]}
+        onChangePassword={() => openWindow('password')}
+        onLogout={onLogout}
       />
 
-      {/* Desktop area */}
-      <div className="relative flex-1 overflow-hidden">
+      {showSearch && <FilterBar docs={allDocs} filters={filters} onChange={setFilters} onClose={closeSearch} />}
 
-        {/* Drop hint */}
-        {docs.length === 0 && !isLoading && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 pointer-events-none">
-            <div className="w-16 h-16 rounded-2xl flex items-center justify-center"
-              style={{ background: 'rgba(92,61,17,0.08)', border: '2px dashed rgba(92,61,17,0.25)' }}>
-              <Upload size={28} color="rgba(92,61,17,0.35)" />
+      <main
+        className="relative min-h-0 flex-1 overflow-hidden"
+        onClick={() => { setContext(null); setSelected(null) }}
+        onDragOver={(e) => { e.preventDefault(); if (!dragging) setDragging(true) }}
+        onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false) }}
+        onDrop={onDrop}
+      >
+        <div className="h-full overflow-auto">
+          {isLoading ? (
+            <div className="grid grid-cols-[repeat(auto-fill,6rem)] gap-1 p-6 pr-28">
+              {Array.from({ length: 8 }).map((_, i) => <div key={i} className="m-2 size-14 animate-pulse rounded-xl bg-bark/8" />)}
             </div>
-            <p className="text-sm" style={{ color: 'rgba(92,61,17,0.45)' }}>Drop files here or click Upload</p>
-          </div>
-        )}
-
-        {/* File icons grid */}
-        <div className="flex flex-wrap content-start gap-2 p-6 pr-24" style={{ maxWidth: 'calc(100% - 80px)' }}>
-          {isLoading
-            ? Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className="w-20 h-24 rounded-xl animate-pulse" style={{ background: 'rgba(92,61,17,0.08)' }} />
-              ))
-            : docs.map((doc: any) => (
+          ) : isError ? (
+            <EmptyState icon={<AlertCircle size={28} />} title="Couldn't load your documents" hint="Check that the API is running, then reload the page." />
+          ) : allDocs.length === 0 ? (
+            <EmptyState icon={<Upload size={28} />} title="No documents yet" hint="Drop files anywhere here, or use the Upload button." />
+          ) : docs.length === 0 ? (
+            <EmptyState icon={<SearchX size={28} />} title="Nothing matches these filters" />
+          ) : (
+            <div className="grid grid-cols-[repeat(auto-fill,6rem)] content-start gap-1 p-6 pr-28">
+              {docs.map((doc) => (
                 <FileIcon
                   key={doc.id}
                   doc={doc}
                   selected={selected === doc.id}
-                  onDoubleClick={() => openWindow('preview', doc)}
+                  onSelect={() => { setSelected(doc.id); setContext(null) }}
+                  onOpen={() => openWindow('preview', doc)}
                   onContextMenu={(e) => {
                     e.preventDefault()
                     e.stopPropagation()
@@ -148,67 +175,56 @@ export default function Desktop({ username, onLogout }: Props) {
                     setContext({ x: e.clientX, y: e.clientY, doc })
                   }}
                 />
-              ))
-          }
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* Upload button */}
-        <button
-          onClick={() => fileInputRef.current?.click()}
-          className="absolute bottom-6 left-6 flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-all hover:opacity-90"
-          style={{ background: '#5c3d11', color: '#f5e6c8', boxShadow: '0 4px 12px rgba(92,61,17,0.35)' }}>
-          <Upload size={15} />
-          Upload
+        {dragging && (
+          <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-bark/40 bg-bark/5">
+            <p className="panel px-4 py-2 text-sm font-medium text-bark">Drop to upload</p>
+          </div>
+        )}
+
+        <button onClick={(e) => { e.stopPropagation(); fileInputRef.current?.click() }} disabled={uploadMut.isPending}
+          className="btn btn-primary absolute bottom-5 left-5 shadow-md">
+          <Upload size={15} /> Upload
         </button>
-        <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileInput} />
+        <input ref={fileInputRef} type="file" multiple className="hidden"
+          onChange={(e) => { startUpload(Array.from(e.target.files ?? [])); e.target.value = '' }} />
 
-        {/* Right dock */}
-        <Dock
-          onTrash={() => openWindow('trash')}
-          onArchive={() => openWindow('archive')}
-          onNotif={() => openWindow('notif')}
-          notifCount={0}
-        />
+        {toast && (
+          <div role="status" className="panel absolute bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 px-3.5 py-2 text-[13px]">
+            {toast.kind === 'busy' && <Loader2 size={15} className="animate-spin text-bark" />}
+            {toast.kind === 'ok' && <CheckCircle2 size={15} className="text-ok" />}
+            {toast.kind === 'error' && <AlertCircle size={15} className="text-danger" />}
+            <span className={toast.kind === 'error' ? 'text-danger' : 'text-ink'}>{toast.text}</span>
+          </div>
+        )}
 
-        {/* Context menu */}
+        <Dock onTrash={() => openWindow('trash')} onArchive={() => openWindow('archive')} />
+
         {context && (
           <ContextMenu
             x={context.x}
             y={context.y}
             onClose={() => setContext(null)}
-            onPreview={() => { openWindow('preview', context.doc); setContext(null) }}
-            onDownload={() => { downloadDocument(context.doc.name); setContext(null) }}
-            onShareLink={() => { openWindow('share', context.doc); setContext(null) }}
-            onShareMail={() => {}}
-            onArchive={() => { archiveMut.mutate(context.doc.name); setContext(null) }}
-            onDelete={() => { deleteMut.mutate(context.doc.name); setContext(null) }}
+            onPreview={() => openWindow('preview', context.doc)}
+            onDetails={() => openWindow('details', context.doc)}
+            onDownload={() => downloadDocument(context.doc.name)}
+            onShareLink={() => openWindow('share', context.doc)}
+            onShareMail={() => openWindow('send', context.doc)}
+            onArchive={() => archiveMut.mutate(context.doc)}
+            onDelete={() => deleteMut.mutate(context.doc)}
           />
         )}
 
-        {/* All windows */}
-        {windows.map((w) => {
-          if (w.type === 'trash') return (
-            <TrashWindow key={w.id} onClose={() => closeWindow(w.id)} zIndex={winZ[w.id]} onFocus={() => focusWindow(w.id)} />
-          )
-          if (w.type === 'archive') return (
-            <ArchiveWindow key={w.id} onClose={() => closeWindow(w.id)} onPreview={(doc) => openWindow('preview', doc)} zIndex={winZ[w.id]} onFocus={() => focusWindow(w.id)} />
-          )
-          if (w.type === 'preview' && w.doc) return (
-            <PreviewWindow key={w.id} doc={w.doc} onClose={() => closeWindow(w.id)} zIndex={winZ[w.id]} onFocus={() => focusWindow(w.id)} />
-          )
-          if (w.type === 'share' && w.doc) return (
-            <ShareWindow key={w.id} doc={w.doc} onClose={() => closeWindow(w.id)} zIndex={winZ[w.id]} onFocus={() => focusWindow(w.id)} />
-          )
-          return null
-        })}
-      </div>
+        {windows.map((w) => <Fragment key={w.id}>{win(w)}</Fragment>)}
+      </main>
 
-      {/* Status bar */}
-      <div className="flex items-center justify-between px-4 h-6 shrink-0 text-xs"
-        style={{ background: 'rgba(92,61,17,0.08)', borderTop: '1px solid rgba(92,61,17,0.1)', color: '#7a6548' }}>
-        <span className="flex items-center gap-1"><FolderOpen size={11} /> {docs.length} document{docs.length !== 1 ? 's' : ''}</span>
-        <span>DocFlow v1.0.0</span>
-      </div>
+      <footer className="chrome flex h-7 shrink-0 items-center border-t border-line bg-sunken px-4 text-[11.5px] text-ink-muted">
+        {isFiltering(filters) ? `${docs.length} of ${plural(allDocs.length, 'document')}` : plural(allDocs.length, 'document')}
+      </footer>
     </div>
   )
 }

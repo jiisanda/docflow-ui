@@ -1,94 +1,66 @@
-import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { FileX2, Loader2 } from 'lucide-react'
 import api from '../../api/client'
+import type { DocMeta } from '../../api/documents'
 import WindowChrome from './WindowChrome'
-import { FileText, Loader } from 'lucide-react'
+import EmptyState from '../ui/EmptyState'
 
 interface Props {
-  doc: { name: string; file_type?: string }
+  doc: DocMeta
   onClose: () => void
   zIndex?: number
   onFocus?: () => void
 }
 
-const TEXT_TYPES = new Set(['text/plain', 'application/json', 'application/xml'])
+const TEXT_TYPES = new Set(['text/plain', 'text/csv', 'text/markdown', 'application/json', 'application/xml'])
 
-function isImage(ft?: string) { return !!ft?.startsWith('image/') }
-function isPdf(ft?: string) { return ft === 'application/pdf' }
-function isText(ft?: string) { return !!ft && TEXT_TYPES.has(ft) }
+type Preview = { kind: 'text'; text: string } | { kind: 'image' | 'pdf'; url: string }
 
-function formatText(raw: string, fileType?: string) {
-  if (fileType === 'application/json') {
-    try { return JSON.stringify(JSON.parse(raw), null, 2) } catch { /* fall through */ }
+async function loadPreview(doc: DocMeta): Promise<Preview> {
+  const res = await api.get<Blob>(`/preview/${doc.name}`, { responseType: 'blob' })
+  const ft = doc.file_type ?? ''
+  if (TEXT_TYPES.has(ft)) {
+    const raw = await res.data.text()
+    if (ft === 'application/json') {
+      try { return { kind: 'text', text: JSON.stringify(JSON.parse(raw), null, 2) } } catch { /* show as-is */ }
+    }
+    return { kind: 'text', text: raw }
   }
-  return raw
+  if (ft.startsWith('image/')) return { kind: 'image', url: URL.createObjectURL(res.data) }
+  if (ft === 'application/pdf') return { kind: 'pdf', url: URL.createObjectURL(res.data) }
+  throw new Error('unsupported')
 }
 
 export default function PreviewWindow({ doc, onClose, zIndex, onFocus }: Props) {
-  const [blobUrl, setBlobUrl] = useState<string | null>(null)
-  const [text, setText] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ['preview', doc.id, doc.name],
+    queryFn: () => loadPreview(doc),
+    gcTime: 0, // blob URLs are released on close; don't hand a revoked one to the next window
+    retry: false,
+  })
 
-  useEffect(() => {
-    let objectUrl: string
-    setError(null); setBlobUrl(null); setText(null)
-
-    api.get(`/preview/${doc.name}`, { responseType: 'blob' })
-      .then(async (res) => {
-        if (isText(doc.file_type)) {
-          const raw = await res.data.text()
-          setText(formatText(raw, doc.file_type))
-        } else {
-          objectUrl = URL.createObjectURL(res.data)
-          setBlobUrl(objectUrl)
-        }
-      })
-      .catch(() => setError('Preview not available for this file type.'))
-
-    return () => { if (objectUrl) URL.revokeObjectURL(objectUrl) }
-  }, [doc.name, doc.file_type])
-
-  const loading = !blobUrl && !text && !error
+  // Release the blob when the window closes. (Not in an effect cleanup: StrictMode runs
+  // cleanups right after mount in dev, which would revoke the URL while it's on screen.)
+  const close = () => {
+    if (data && data.kind !== 'text') URL.revokeObjectURL(data.url)
+    onClose()
+  }
 
   return (
-    <WindowChrome
-      title={`Preview — ${doc.name}`}
-      defaultWidth={720}
-      defaultHeight={540}
-      defaultX={160}
-      defaultY={60}
-      onClose={onClose}
-      zIndex={zIndex}
-      onFocus={onFocus}
-    >
-      <div className="flex items-center justify-center h-full" style={{ background: '#f5ede0' }}>
-        {loading && (
-          <div className="flex flex-col items-center gap-2">
-            <Loader size={24} color="#8b6914" className="animate-spin" />
-            <span className="text-sm" style={{ color: '#7a6548' }}>Loading preview...</span>
-          </div>
+    <WindowChrome title={doc.name} defaultWidth={760} defaultHeight={560} defaultX={160} defaultY={50}
+      onClose={close} zIndex={zIndex} onFocus={onFocus}>
+      <div className="flex h-full items-center justify-center bg-sunken">
+        {isLoading && (
+          <p className="flex items-center gap-2 text-sm text-ink-muted"><Loader2 size={16} className="animate-spin" /> Loading preview…</p>
         )}
-
-        {error && (
-          <div className="flex flex-col items-center gap-2">
-            <FileText size={40} color="#d4c4a8" />
-            <span className="text-sm" style={{ color: '#7a6548' }}>{error}</span>
-          </div>
+        {isError && (
+          <EmptyState icon={<FileX2 size={30} />} title="No preview for this file type" hint="Download the file to open it." />
         )}
-
-        {blobUrl && isImage(doc.file_type) && (
-          <img src={blobUrl} alt={doc.name} className="max-w-full max-h-full object-contain p-4" />
-        )}
-
-        {blobUrl && isPdf(doc.file_type) && (
-          <iframe src={blobUrl} className="w-full h-full border-0" title={doc.name} />
-        )}
-
-        {text !== null && (
-          <pre
-            className="w-full h-full overflow-auto p-4 text-xs leading-relaxed"
-            style={{ fontFamily: 'ui-monospace, monospace', color: '#2c1a06', background: '#fdf8f0', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
-          >
-            {text}
+        {data?.kind === 'image' && <img src={data.url} alt={doc.name} className="max-h-full max-w-full object-contain p-4" />}
+        {data?.kind === 'pdf' && <iframe src={data.url} className="h-full w-full border-0" title={doc.name} />}
+        {data?.kind === 'text' && (
+          <pre className="h-full w-full overflow-auto bg-surface p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-ink select-text">
+            {data.text}
           </pre>
         )}
       </div>

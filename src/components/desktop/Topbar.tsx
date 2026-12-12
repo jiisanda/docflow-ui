@@ -1,68 +1,79 @@
-import { FileText, Search, Bell, LogOut } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Search, Bell, ChevronDown, KeyRound, LogOut } from 'lucide-react'
 
 interface Props {
   username: string
-  onLogout: () => void
+  searchOpen: boolean
   onSearch: () => void
   notifCount: number
   onNotif: () => void
-  currentPath: string[]
+  onChangePassword: () => void
+  onLogout: () => void
 }
 
-export default function Topbar({ username, onLogout, onSearch, notifCount, onNotif, currentPath }: Props) {
+function UserMenu({ username, onChangePassword, onLogout }: Pick<Props, 'username' | 'onChangePassword' | 'onLogout'>) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false) }
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    window.addEventListener('mousedown', close)
+    window.addEventListener('keydown', esc)
+    return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', esc) }
+  }, [open])
+
+  const pick = (fn: () => void) => () => { setOpen(false); fn() }
+
   return (
-    <div className="flex items-center justify-between px-4 h-10 shrink-0"
-      style={{ background: 'rgba(92,61,17,0.88)', backdropFilter: 'blur(8px)', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-
-      {/* Left — logo + breadcrumb */}
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-1.5">
-          <FileText size={15} color="#f5e6c8" />
-          <span className="text-sm font-semibold" style={{ color: '#f5e6c8' }}>DocFlow</span>
+    <div ref={ref} className="relative">
+      <button className="btn btn-ghost gap-2 text-on-bark/85 hover:bg-white/10 hover:text-on-bark"
+        aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <span className="flex size-5 items-center justify-center rounded-full bg-on-bark/20 text-[10px] font-semibold uppercase">
+          {username[0]}
+        </span>
+        <span className="text-xs">{username}</span>
+        <ChevronDown size={13} />
+      </button>
+      {open && (
+        <div role="menu" className="panel absolute top-full right-0 z-50 mt-1.5 w-48 p-1">
+          <button role="menuitem" className="menu-item" onClick={pick(onChangePassword)}>
+            <KeyRound size={14} className="text-ink-muted" /> Change password
+          </button>
+          <div className="my-1 h-px bg-line" />
+          <button role="menuitem" className="menu-item" onClick={pick(onLogout)}>
+            <LogOut size={14} className="text-ink-muted" /> Sign out
+          </button>
         </div>
-        {currentPath.length > 0 && (
-          <>
-            <span style={{ color: 'rgba(245,230,200,0.4)' }}>/</span>
-            {currentPath.map((seg, i) => (
-              <span key={i} className="text-xs" style={{ color: 'rgba(245,230,200,0.7)' }}>{seg}</span>
-            ))}
-          </>
-        )}
-      </div>
+      )}
+    </div>
+  )
+}
 
-      {/* Right — actions */}
+export default function Topbar({ username, searchOpen, onSearch, notifCount, onNotif, onChangePassword, onLogout }: Props) {
+  const iconBtn = 'btn btn-ghost relative text-on-bark/85 hover:bg-white/10 hover:text-on-bark'
+  return (
+    <header className="chrome flex h-11 shrink-0 items-center justify-between bg-bark px-4">
+      <span className="text-sm font-semibold tracking-tight text-on-bark">DocFlow</span>
+
       <div className="flex items-center gap-1">
-        <button onClick={onSearch}
-          className="p-1.5 rounded-md transition-colors hover:bg-white/10"
-          style={{ color: 'rgba(245,230,200,0.8)' }}>
-          <Search size={15} />
+        <button className={`${iconBtn} ${searchOpen ? 'bg-white/10' : ''}`} onClick={onSearch}
+          aria-label="Search" title="Search (Ctrl+K)">
+          <Search size={16} />
         </button>
-
-        <button onClick={onNotif}
-          className="relative p-1.5 rounded-md transition-colors hover:bg-white/10"
-          style={{ color: 'rgba(245,230,200,0.8)' }}>
-          <Bell size={15} />
+        <button className={iconBtn} onClick={onNotif}
+          aria-label={notifCount ? `Notifications, ${notifCount} unread` : 'Notifications'} title="Notifications">
+          <Bell size={16} />
           {notifCount > 0 && (
-            <span className="absolute top-0.5 right-0.5 w-3.5 h-3.5 rounded-full text-[9px] flex items-center justify-center font-bold"
-              style={{ background: '#e74c3c', color: '#fff' }}>
+            <span className="absolute top-0.5 right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-unread px-0.5 text-[9px] font-bold text-white">
               {notifCount > 9 ? '9+' : notifCount}
             </span>
           )}
         </button>
-
-        <div className="flex items-center gap-1.5 ml-2 pl-2" style={{ borderLeft: '1px solid rgba(255,255,255,0.15)' }}>
-          <div className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold"
-            style={{ background: '#8b6914', color: '#f5e6c8' }}>
-            {username[0]?.toUpperCase()}
-          </div>
-          <span className="text-xs" style={{ color: 'rgba(245,230,200,0.8)' }}>{username}</span>
-          <button onClick={onLogout}
-            className="p-1 rounded transition-colors hover:bg-white/10 ml-1"
-            style={{ color: 'rgba(245,230,200,0.6)' }}>
-            <LogOut size={13} />
-          </button>
-        </div>
+        <div className="mx-1.5 h-5 w-px bg-white/15" />
+        <UserMenu username={username} onChangePassword={onChangePassword} onLogout={onLogout} />
       </div>
-    </div>
+    </header>
   )
 }

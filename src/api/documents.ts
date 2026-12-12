@@ -67,7 +67,66 @@ export const previewDocument = async (name: string): Promise<string> => {
   return URL.createObjectURL(res.data)
 }
 
-export const getNotifications = async () => {
-  const res = await api.get('/notifications')
+export interface DocMeta {
+  id: string
+  name: string
+  owner_id?: string
+  file_type?: string
+  size?: number
+  created_at?: string
+  tags?: string[] | null
+  categories?: string[] | null
+  status?: string
+  access_to?: string[] | null
+}
+
+export const getDocumentDetail = async (id: string): Promise<DocMeta> => {
+  const res = await api.get(`/metadata/${id}/detail`)
   return res.data
+}
+
+export interface MetadataPatch {
+  name?: string
+  tags?: string[]
+  categories?: string[]
+}
+
+// Only send the fields that changed: the backend applies exactly what it receives.
+export const updateMetadata = async (id: string, patch: MetadataPatch): Promise<DocMeta> => {
+  const res = await api.put(`/metadata/${id}`, patch)
+  return res.data
+}
+
+// Emails the file as an attachment to each address, and adds an in-app
+// notification for recipients who have a DocFlow account.
+export const sendToUsers = async (name: string, shareTo: string[], message?: string) => {
+  await api.post(`/share/${name}`, { share_to: shareTo, message: message || null })
+}
+
+export interface Notification {
+  id: string
+  receiver_id: string
+  message: string
+  status: 'read' | 'unread'
+  notified_at: string
+}
+
+export const getNotifications = async (): Promise<Notification[]> => {
+  const res = await api.get('/notifications')
+  return res.data ?? []
+}
+
+export const setNotificationStatus = async (id: string, status: 'read' | 'unread') => {
+  const res = await api.put(`/notifications/${id}`, { status })
+  return res.data
+}
+
+// The backend route needs some notification id in the path even when marking all.
+export const markAllNotificationsRead = async (anyId: string) => {
+  const res = await api.put(`/notifications/${anyId}`, { status: 'read', mark_all: true })
+  return res.data
+}
+
+export const clearNotifications = async () => {
+  await api.delete('/notifications')
 }

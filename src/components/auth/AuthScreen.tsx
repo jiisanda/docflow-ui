@@ -1,140 +1,157 @@
-import { useState } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { login, register } from '../../api/auth'
-import { FileText, AlertCircle } from 'lucide-react'
+import { AlertCircle, CheckCircle2 } from 'lucide-react'
+import { login, register, requestPasswordReset, resetPassword, PASSWORD_MIN, PASSWORD_MAX } from '../../api/auth'
+import { errorMessage } from '../../lib/format'
 
-interface Props { onAuth: () => void }
+type Mode = 'login' | 'register' | 'forgot' | 'reset'
 
-export default function AuthScreen({ onAuth }: Props) {
-  const [mode, setMode] = useState<'login' | 'register'>('login')
-  const [form, setForm] = useState({ username: '', email: '', password: '' })
+interface Props {
+  onAuth: () => void
+  /** Token from a password reset link; opens the "choose a new password" form. */
+  resetToken?: string | null
+  onResetDone?: () => void
+}
+
+const HEADINGS: Record<Mode, { title: string; sub: string }> = {
+  login: { title: 'Sign in', sub: 'Welcome back to DocFlow.' },
+  register: { title: 'Create an account', sub: 'Store, find and share your documents.' },
+  forgot: { title: 'Reset your password', sub: "Enter your account's email and we'll send you a reset link." },
+  reset: { title: 'Choose a new password', sub: `Use ${PASSWORD_MIN} to ${PASSWORD_MAX} characters.` },
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return <label className="block"><span className="label">{label}</span>{children}</label>
+}
+
+function Notice({ kind, children }: { kind: 'error' | 'ok'; children: ReactNode }) {
+  const Icon = kind === 'error' ? AlertCircle : CheckCircle2
+  return (
+    <div role={kind === 'error' ? 'alert' : 'status'}
+      className={`flex items-start gap-2 rounded-lg px-3 py-2 text-[13px] ${kind === 'error' ? 'bg-danger-soft text-danger' : 'bg-ok-soft text-ok'}`}>
+      <Icon size={15} className="mt-px shrink-0" />
+      <span>{children}</span>
+    </div>
+  )
+}
+
+export default function AuthScreen({ onAuth, resetToken, onResetDone }: Props) {
+  const [mode, setMode] = useState<Mode>(resetToken ? 'reset' : 'login')
+  const [username, setUsername] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirm, setConfirm] = useState('')
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
 
-  const extractError = (err: any): string => {
-    const detail = err?.response?.data?.detail
-    if (Array.isArray(detail)) return detail.map((d: any) => d.msg).join(' · ')
-    if (typeof detail === 'string') return detail
-    return err?.message ?? 'Something went wrong.'
+  const go = (m: Mode, keepNotice = false) => {
+    setMode(m); setError(''); setPassword(''); setConfirm('')
+    if (!keepNotice) setNotice('')
   }
 
-  const loginMut = useMutation({
-    mutationFn: () => login({ username: form.username, password: form.password }),
-    onSuccess: (data) => {
-      localStorage.setItem('access_token', data.access_token)
-      onAuth()
+  const submit = useMutation({
+    mutationFn: async (): Promise<void> => {
+      if (mode === 'login') {
+        const data = await login({ username, password })
+        localStorage.setItem('access_token', data.access_token)
+      } else if (mode === 'register') {
+        await register({ username, email, password })
+      } else if (mode === 'forgot') {
+        await requestPasswordReset(email)
+      } else {
+        await resetPassword(resetToken ?? '', password)
+      }
     },
-    onError: (err) => setError(extractError(err)),
-  })
-
-  const registerMut = useMutation({
-    mutationFn: () => register({ username: form.username, email: form.email, password: form.password }),
     onSuccess: () => {
-      setMode('login')
-      setError('')
-      setForm((f) => ({ ...f, password: '' }))
+      if (mode === 'login') return onAuth()
+      if (mode === 'register') { setNotice('Account created. Sign in to continue.'); return go('login', true) }
+      if (mode === 'forgot') return setNotice('If that email has an account, a reset link is on its way. It works for 30 minutes.')
+      onResetDone?.()
+      setNotice('Password changed. Sign in with your new password.')
+      go('login', true)
     },
-    onError: (err) => setError(extractError(err)),
+    onError: (err) => setError(errorMessage(err)),
   })
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     setError('')
-    if (mode === 'login') loginMut.mutate()
-    else registerMut.mutate()
+    const settingPassword = mode === 'register' || mode === 'reset'
+    if (settingPassword && (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX)) {
+      return setError(`Password must be ${PASSWORD_MIN} to ${PASSWORD_MAX} characters.`)
+    }
+    if (mode === 'reset' && password !== confirm) return setError("The two passwords don't match.")
+    submit.mutate()
   }
 
-  const busy = loginMut.isPending || registerMut.isPending
+  const busy = submit.isPending
+  const { title, sub } = HEADINGS[mode]
+  const submitLabel = {
+    login: busy ? 'Signing in…' : 'Sign in',
+    register: busy ? 'Creating account…' : 'Create account',
+    forgot: busy ? 'Sending…' : 'Send reset link',
+    reset: busy ? 'Saving…' : 'Set new password',
+  }[mode]
 
   return (
-    <div className="w-screen h-screen flex items-center justify-center" style={{ background: '#e8dcc8' }}>
-      {/* Subtle grain texture */}
-      <div className="absolute inset-0 opacity-30"
-        style={{ backgroundImage: 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'300\' height=\'300\'%3E%3Cfilter id=\'n\'%3E%3CfeTurbulence type=\'fractalNoise\' baseFrequency=\'0.75\' stitchTiles=\'stitch\'/%3E%3C/filter%3E%3Crect width=\'300\' height=\'300\' filter=\'url(%23n)\' opacity=\'0.1\'/%3E%3C/svg%3E")' }} />
+    <div className="flex h-screen w-screen items-center justify-center overflow-auto bg-desk p-4">
+      <div className="w-full max-w-[360px]">
+        <p className="chrome mb-6 text-center text-lg font-semibold tracking-tight text-bark">DocFlow</p>
 
-      <div className="relative z-10 w-full max-w-sm">
-        {/* Logo */}
-        <div className="flex flex-col items-center mb-8">
-          <div className="w-16 h-16 rounded-2xl flex items-center justify-center mb-3"
-            style={{ background: '#5c3d11', boxShadow: '0 4px 16px rgba(92,61,17,0.35)' }}>
-            <FileText size={32} color="#f5e6c8" />
-          </div>
-          <h1 className="text-2xl font-semibold tracking-tight" style={{ color: '#2c1a06' }}>DocFlow</h1>
-          <p className="text-sm mt-1" style={{ color: '#7a6548' }}>Document Management</p>
-        </div>
+        <div className="panel p-6">
+          <h1 className="text-[17px] font-semibold text-ink">{title}</h1>
+          <p className="mt-1 mb-5 text-[13px] leading-relaxed text-ink-muted">{sub}</p>
 
-        {/* Card */}
-        <div className="rounded-2xl p-6 window-shadow"
-          style={{ background: 'rgba(255,250,242,0.92)', border: '1px solid rgba(92,61,17,0.15)' }}>
-
-          {/* Tab toggle */}
-          <div className="flex rounded-lg mb-5 p-1" style={{ background: '#e8dcc8' }}>
-            {(['login', 'register'] as const).map((m) => (
-              <button key={m} onClick={() => { setMode(m); setError('') }}
-                className="flex-1 py-1.5 rounded-md text-sm font-medium transition-all capitalize"
-                style={{
-                  background: mode === m ? '#fff' : 'transparent',
-                  color: mode === m ? '#2c1a06' : '#7a6548',
-                  boxShadow: mode === m ? '0 1px 4px rgba(0,0,0,0.1)' : 'none',
-                }}>
-                {m}
-              </button>
-            ))}
-          </div>
-
-          <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-            <input
-              required
-              placeholder="Username"
-              value={form.username}
-              onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
-              className="w-full px-3 py-2.5 rounded-lg text-sm outline-none transition-all"
-              style={{ background: '#f5ede0', border: '1.5px solid #d4c4a8', color: '#2c1a06' }}
-              onFocus={(e) => e.target.style.borderColor = '#8b6914'}
-              onBlur={(e) => e.target.style.borderColor = '#d4c4a8'}
-            />
-            {mode === 'register' && (
-              <input
-                required
-                type="email"
-                placeholder="Email"
-                value={form.email}
-                onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-                className="w-full px-3 py-2.5 rounded-lg text-sm outline-none transition-all"
-                style={{ background: '#f5ede0', border: '1.5px solid #d4c4a8', color: '#2c1a06' }}
-                onFocus={(e) => e.target.style.borderColor = '#8b6914'}
-                onBlur={(e) => e.target.style.borderColor = '#d4c4a8'}
-              />
+          <form onSubmit={handleSubmit} className="flex flex-col gap-3.5" noValidate={mode === 'login'}>
+            {(mode === 'login' || mode === 'register') && (
+              <Field label="Username">
+                <input className="field" required autoFocus autoComplete="username"
+                  value={username} onChange={(e) => setUsername(e.target.value)} />
+              </Field>
             )}
-            <input
-              required
-              type="password"
-              placeholder="Password"
-              value={form.password}
-              onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
-              className="w-full px-3 py-2.5 rounded-lg text-sm outline-none transition-all"
-              style={{ background: '#f5ede0', border: '1.5px solid #d4c4a8', color: '#2c1a06' }}
-              onFocus={(e) => e.target.style.borderColor = '#8b6914'}
-              onBlur={(e) => e.target.style.borderColor = '#d4c4a8'}
-            />
-
-            {error && (
-              <div className="flex items-center gap-2 text-sm rounded-lg px-3 py-2"
-                style={{ background: '#fde8e8', color: '#c0392b' }}>
-                <AlertCircle size={14} />
-                {error}
-              </div>
+            {(mode === 'register' || mode === 'forgot') && (
+              <Field label="Email">
+                <input className="field" required type="email" autoComplete="email" autoFocus={mode === 'forgot'}
+                  value={email} onChange={(e) => setEmail(e.target.value)} />
+              </Field>
+            )}
+            {mode !== 'forgot' && (
+              <Field label={mode === 'reset' ? 'New password' : 'Password'}>
+                <input className="field" required type="password" autoFocus={mode === 'reset'}
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  value={password} onChange={(e) => setPassword(e.target.value)} />
+              </Field>
+            )}
+            {mode === 'reset' && (
+              <Field label="Repeat new password">
+                <input className="field" required type="password" autoComplete="new-password"
+                  value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+              </Field>
             )}
 
-            <button type="submit" disabled={busy}
-              className="w-full py-2.5 rounded-lg text-sm font-semibold mt-1 transition-all"
-              style={{
-                background: busy ? '#b8966a' : '#5c3d11',
-                color: '#f5e6c8',
-                cursor: busy ? 'not-allowed' : 'pointer',
-              }}>
-              {busy ? '...' : mode === 'login' ? 'Sign in' : 'Create account'}
+            {error && <Notice kind="error">{error}</Notice>}
+            {notice && !error && <Notice kind="ok">{notice}</Notice>}
+
+            <button type="submit" disabled={busy || (mode === 'forgot' && !!notice)} className="btn btn-primary mt-1 w-full py-2.5">
+              {submitLabel}
             </button>
           </form>
+
+          <div className="mt-5 flex items-center justify-between text-[13px]">
+            {mode === 'login' && <>
+              <button className="text-ink-muted hover:text-ink hover:underline" onClick={() => go('forgot')}>Forgot password?</button>
+              <button className="font-medium text-bark hover:underline" onClick={() => go('register')}>Create an account</button>
+            </>}
+            {mode === 'register' && <>
+              <span className="text-ink-muted">Already have an account?</span>
+              <button className="font-medium text-bark hover:underline" onClick={() => go('login')}>Sign in</button>
+            </>}
+            {(mode === 'forgot' || mode === 'reset') && (
+              <button className="text-ink-muted hover:text-ink hover:underline" onClick={() => { if (mode === 'reset') onResetDone?.(); go('login') }}>
+                Back to sign in
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
