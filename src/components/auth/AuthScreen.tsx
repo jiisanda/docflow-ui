@@ -11,6 +11,8 @@ interface Props {
   /** Token from a password reset link; opens the "choose a new password" form. */
   resetToken?: string | null
   onResetDone?: () => void
+  /** Shown above the form, e.g. why the user is being asked to sign in. */
+  intro?: string
 }
 
 const HEADINGS: Record<Mode, { title: string; sub: string }> = {
@@ -35,7 +37,7 @@ function Notice({ kind, children }: { kind: 'error' | 'ok'; children: ReactNode 
   )
 }
 
-export default function AuthScreen({ onAuth, resetToken, onResetDone }: Props) {
+export default function AuthScreen({ onAuth, resetToken, onResetDone, intro }: Props) {
   const [mode, setMode] = useState<Mode>(resetToken ? 'reset' : 'login')
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
@@ -101,6 +103,9 @@ export default function AuthScreen({ onAuth, resetToken, onResetDone }: Props) {
         <div className="panel p-6">
           <h1 className="text-[17px] font-semibold text-ink">{title}</h1>
           <p className="mt-1 mb-5 text-[13px] leading-relaxed text-ink-muted">{sub}</p>
+          {intro && mode === 'login' && (
+            <p className="-mt-2 mb-4 rounded-lg bg-sunken px-3 py-2 text-[13px] text-ink">{intro}</p>
+          )}
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-3.5" noValidate={mode === 'login'}>
             {(mode === 'login' || mode === 'register') && (

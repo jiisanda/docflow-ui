@@ -2,7 +2,8 @@ import { Fragment, useState, useCallback, useRef, useEffect, type DragEvent } fr
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Upload, SearchX, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 import {
-  listDocuments, deleteDocument, archiveDocument, downloadDocument, uploadFiles, getNotifications, type DocMeta,
+  listDocuments, deleteDocument, archiveDocument, downloadDocument, uploadFiles, getNotifications, openSharedLink,
+  type DocMeta,
 } from '../../api/documents'
 import { errorMessage, plural } from '../../lib/format'
 import Topbar from './Topbar'
@@ -21,7 +22,13 @@ import DetailsWindow from '../windows/DetailsWindow'
 import NotificationsWindow from '../windows/NotificationsWindow'
 import ChangePasswordWindow from '../windows/ChangePasswordWindow'
 
-interface Props { username: string; onLogout: () => void }
+interface Props {
+  username: string
+  onLogout: () => void
+  /** A shared link's id from the address bar (?share=…), to open once on arrival. */
+  shareId?: string | null
+  onShareHandled?: () => void
+}
 
 type WinType = 'trash' | 'archive' | 'notif' | 'password' | 'preview' | 'share' | 'send' | 'details'
 // Windows tied to one document: one per (type, document); the rest are singletons.
@@ -30,7 +37,7 @@ interface OpenWindow { id: string; type: WinType; doc?: DocMeta }
 
 type Toast = { kind: 'busy' | 'ok' | 'error'; text: string } | null
 
-export default function Desktop({ username, onLogout }: Props) {
+export default function Desktop({ username, onLogout, shareId, onShareHandled }: Props) {
   const qc = useQueryClient()
   const [context, setContext] = useState<{ x: number; y: number; doc: DocMeta } | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
@@ -67,6 +74,21 @@ export default function Desktop({ username, onLogout }: Props) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+
+  // Open a shared link once. Each open uses up one of the link's visits, so guard
+  // against StrictMode running this effect twice in development.
+  const openedShare = useRef<string | null>(null)
+  useEffect(() => {
+    if (!shareId || openedShare.current === shareId) return
+    openedShare.current = shareId
+    openSharedLink(shareId)
+      .then(({ url, filename }) => {
+        showToast({ kind: 'ok', text: `Downloading ${filename}…` })
+        window.location.assign(url)
+      })
+      .catch((err) => showToast({ kind: 'error', text: errorMessage(err, "Couldn't open the shared link.") }))
+      .finally(() => onShareHandled?.())
+  }, [shareId, onShareHandled, showToast])
 
   const allDocs: DocMeta[] = data?.response ?? []
   const docs = applyFilters(allDocs, filters)
@@ -211,7 +233,8 @@ export default function Desktop({ username, onLogout }: Props) {
             onClose={() => setContext(null)}
             onPreview={() => openWindow('preview', context.doc)}
             onDetails={() => openWindow('details', context.doc)}
-            onDownload={() => downloadDocument(context.doc.name)}
+            onDownload={() => downloadDocument(context.doc.name)
+              .catch((err) => showToast({ kind: 'error', text: errorMessage(err, 'Could not download the file.') }))}
             onShareLink={() => openWindow('share', context.doc)}
             onShareMail={() => openWindow('send', context.doc)}
             onArchive={() => archiveMut.mutate(context.doc)}

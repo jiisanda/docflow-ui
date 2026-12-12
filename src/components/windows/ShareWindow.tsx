@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Link, Copy, Check } from 'lucide-react'
 import { shareLink, type DocMeta } from '../../api/documents'
-import { errorMessage } from '../../lib/format'
+import { errorMessage, formatDate } from '../../lib/format'
 import WindowChrome from './WindowChrome'
 import ChipInput from '../ui/ChipInput'
 import { parseEmail } from '../../lib/parse'
@@ -20,7 +20,8 @@ export default function ShareWindow({ doc, onClose, zIndex, onFocus }: Props) {
   const [copied, setCopied] = useState(false)
 
   const shareMut = useMutation({ mutationFn: () => shareLink(doc.name, visits, emails) })
-  const url = shareMut.data?.share_this
+  const link = shareMut.data
+  const url = link?.shareable_link
 
   const copy = async () => {
     if (!url) return
@@ -30,11 +31,11 @@ export default function ShareWindow({ doc, onClose, zIndex, onFocus }: Props) {
   }
 
   return (
-    <WindowChrome title={`Share link: ${doc.name}`} defaultWidth={420} defaultHeight={420} defaultX={320} defaultY={140}
+    <WindowChrome title={`Share link: ${doc.name}`} defaultWidth={440} defaultHeight={560} defaultX={320} defaultY={70}
       onClose={onClose} zIndex={zIndex} onFocus={onFocus}>
       <div className="flex flex-col gap-4 p-5">
         <p className="text-[12.5px] leading-relaxed text-ink-muted">
-          Anyone with the link can open the file until it has been opened the number of times you allow.
+          Creates a link to this file. People open it after signing in to DocFlow, and it stops working after the number of opens you allow, or after an hour.
         </p>
 
         <label className="block">
@@ -43,11 +44,11 @@ export default function ShareWindow({ doc, onClose, zIndex, onFocus }: Props) {
             onChange={(e) => setVisits(Math.max(1, Number(e.target.value) || 1))} />
         </label>
 
-        <ChipInput label="Limit to these people (optional)" type="email" values={emails} onChange={setEmails}
-          parse={parseEmail} placeholder="name@example.com" hint="Leave empty to let anyone with the link open it." />
+        <ChipInput label="Who can open it" type="email" values={emails} onChange={setEmails}
+          parse={parseEmail} placeholder="name@example.com" hint="They get the link by email. Leave empty to make a link only you can open." />
 
         <button className="btn btn-primary" disabled={shareMut.isPending} onClick={() => shareMut.mutate()}>
-          <Link size={14} /> {shareMut.isPending ? 'Creating link…' : url ? 'Create another link' : 'Create link'}
+          <Link size={14} /> {shareMut.isPending ? 'Creating link…' : 'Get link'}
         </button>
 
         {shareMut.isError && (
@@ -56,15 +57,30 @@ export default function ShareWindow({ doc, onClose, zIndex, onFocus }: Props) {
           </p>
         )}
 
-        {url && (
+        {link && url && (
           <div>
             <span className="label">Link</span>
+            {link.already_shared && (
+              <p className="mb-1.5 text-[11.5px] text-ink-muted">
+                This file already has an active link, so here it is. Its settings stay as they were.
+              </p>
+            )}
             <div className="flex items-center gap-2 rounded-lg border border-line-strong bg-sunken p-1.5 pl-3">
               <span className="flex-1 truncate font-mono text-[11.5px] text-ink select-all">{url}</span>
               <button className="btn btn-secondary btn-sm shrink-0" onClick={copy}>
                 {copied ? <><Check size={13} /> Copied</> : <><Copy size={13} /> Copy</>}
               </button>
             </div>
+            {!link.already_shared && emails.length > 0 && (
+              <p className={`mt-1.5 text-[11.5px] ${link.emailed ? 'text-ok' : 'text-ink-muted'}`}>
+                {link.emailed
+                  ? `Emailed to ${emails.length === 1 ? emails[0] : `${emails.length} people`}.`
+                  : "Email isn't working on this server right now, so send them the link yourself."}
+              </p>
+            )}
+            <p className="mt-1.5 text-[11px] text-ink-faint">
+              Opens {link.visits_left} more {link.visits_left === 1 ? 'time' : 'times'} · expires {formatDate(link.expires_at)}
+            </p>
           </div>
         )}
       </div>

@@ -47,19 +47,32 @@ export const unarchiveDocument = async (name: string) => {
   return res.data
 }
 
+// The API answers with a short-lived presigned URL; the browser fetches the file
+// straight from storage, which sends it as an attachment under its real name.
 export const downloadDocument = async (name: string): Promise<void> => {
-  const res = await api.get(`/file/${name}/download`, { responseType: 'blob' })
-  const url = URL.createObjectURL(res.data)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  a.click()
-  URL.revokeObjectURL(url)
+  const res = await api.get<{ url: string }>(`/file/${encodeURIComponent(name)}/download`)
+  window.location.assign(res.data.url)
+}
+
+export interface ShareLink {
+  shareable_link: string
+  visits_left: number
+  expires_at: string
+  /** True when the file already had an active link; that one is returned unchanged. */
+  already_shared: boolean
+  /** Whether the link was emailed to the people it's shared with. */
+  emailed: boolean
 }
 
 export const shareLink = async (name: string, visits: number, shareTo: string[]) => {
-  const res = await api.post(`/share-link/${name}`, { visits, share_to: shareTo })
-  return res.data as { personal_url: string; share_this: string }
+  const res = await api.post(`/share-link/${encodeURIComponent(name)}`, { visits, share_to: shareTo })
+  return { ...res.data.share_this, emailed: res.data.emailed } as ShareLink
+}
+
+/** Opens a shared link: counts one visit and returns where to fetch the file from. */
+export const openSharedLink = async (urlId: string) => {
+  const res = await api.get(`/doc/${encodeURIComponent(urlId)}/url`)
+  return res.data as { url: string; filename: string; visits_left: number }
 }
 
 export const previewDocument = async (name: string): Promise<string> => {
